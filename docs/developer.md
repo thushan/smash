@@ -24,9 +24,9 @@ This guide covers building, testing and contributing to Smash. For architecture 
 
 ### Recommended Tools
 
-- **golangci-lint** - For comprehensive linting
+- **golangci-lint** v2.16.0 - For comprehensive linting
 - **better-align** - For checking code alignment
-- **goreleaser** - For release builds (via Docker)
+- **GoReleaser** v2.20.7 - For release builds
 
 ## Building from Source
 
@@ -41,13 +41,13 @@ cd smash
 make build
 ```
 
-This creates the `smash` binary in the project root.
+This creates the `dist/smash` binary.
 
 ### Build Options
 
 ```bash
 # Build with specific version info
-go build -ldflags="-X github.com/thushan/smash/internal/smash.Version=dev" ./cmd/smash
+go build -ldflags="-X github.com/thushan/smash/internal/smash.Version=dev" .
 
 # Cross-compile for different platforms
 GOOS=linux GOARCH=amd64 make build
@@ -61,7 +61,7 @@ make release
 ### Understanding the Build
 
 The build process:
-1. Compiles the `cmd/smash` package
+1. Compiles the main package at the repository root
 2. Embeds version information via ldflags
 3. Produces a statically linked binary (CGO_ENABLED=0)
 
@@ -74,7 +74,7 @@ The build process:
 make test
 
 # Run tests with coverage
-make test-coverage
+make test-concurrent
 
 # Run specific package tests
 go test -v ./pkg/analysis/
@@ -183,11 +183,13 @@ smash/
 # Test Docker build locally
 make release
 
-# Build just the Docker image
-docker build -t smash:dev .
+# Use the same platform directory layout as GoReleaser
+arch=$(go env GOARCH)
+CGO_ENABLED=0 GOOS=linux go build -o "dist/docker/linux/$arch/smash" .
+docker build --platform "linux/$arch" -f Dockerfile -t smash:dev dist/docker
 
 # Test the image
-docker run --rm -v "$PWD:/data" smash:dev -r /data
+docker run --rm -v "$PWD:/data:ro" smash:dev -r --no-output /data
 ```
 
 ### Docker Architecture
@@ -307,11 +309,7 @@ git checkout -- pkg/slicer/artefacts/
 ```
 
 **Docker build fails**
-```bash
-# Ensure binary is built first for manual Docker builds
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o smash .
-docker build -t smash:test .
-```
+The Dockerfile expects a binary under `linux/amd64/smash` or `linux/arm64/smash` in the build context. Follow the [manual image build](#building-docker-images) to prepare that layout.
 
 ### Getting Help
 

@@ -1,5 +1,8 @@
+version: "2"
+run:
+  concurrency: 8
 linters:
-  disable-all: true
+  default: none
   enable:
     - asciicheck
     - bodyclose
@@ -12,8 +15,7 @@ linters:
     - gocognit
     - goconst
     - gocritic
-    - goimports
-    - gomodguard
+    - gomodguard_v2
     - goprintffuncname
     - gosec
     - govet
@@ -26,50 +28,62 @@ linters:
     - nosprintfhostport
     - predeclared
     - revive
-    # - tagliatelle
     - unconvert
     - unparam
     - wastedassign
-
-linters-settings:
-  revive:
-    rules:
-      - name: unused-parameter
-        disabled: true
-  exhaustive:
-    default-signifies-exhaustive: true
-  gosec:
-    excludes:
-      - G401
-      - G501
-  govet:
-    enable:
-      - shadow
-  gocyclo:
-    min-complexity: 10
-  misspell:
-    ignore-words:
-      - thushan
-  tagliatelle:
-    case:
-      use-field-name: true
+  settings:
+    exhaustive:
+      default-signifies-exhaustive: true
+    gocyclo:
+      min-complexity: 10
+    gosec:
+      excludes:
+        - G401
+        - G501
+    govet:
+      enable:
+        - shadow
+    misspell:
+      ignore-rules:
+        - thushan
+    revive:
       rules:
-        json: camel
-        yaml: camel
-        toml: camel
-        env: upperSnake
-
-run:
-  concurrency: 8
-  timeout: 2m
-
-issues:
-  exclude-dirs:
-    - doc
-  exclude-files:
-    - '_test\.go$'
-  exclude-rules:
-    - path: internal/util/request.go
-      linters:
-        - gosec
-      text: "G404"
+        - name: unused-parameter
+          disabled: true
+    tagliatelle:
+      case:
+        rules:
+          env: upperSnake
+          json: camel
+          toml: camel
+          yaml: camel
+        use-field-name: true
+  exclusions:
+    generated: lax
+    presets:
+      - comments
+      - common-false-positives
+      - legacy
+      - std-error-handling
+    rules:
+      - linters:
+          - gosec
+        path: internal/util/request.go
+        text: G404
+    paths:
+      - _test\.go$
+      - doc
+      - third_party$
+      - builtin$
+      - examples$
+formatters:
+  enable:
+    - goimports
+  exclusions:
+    generated: lax
+    paths:
+      - _test\.go$
+      - doc
+      - third_party$
+      - builtin$
+      - examples$

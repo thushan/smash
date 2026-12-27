@@ -3,6 +3,7 @@
 # $ docker run -ti -v "$PWD:$PWD" -w "$PWD" goreleaser/goreleaser:latest release --snapshot --clean
 # windows (Git bash):
 # $ MSYS_NO_PATHCONV=1 docker run -ti -v "$PWD:$PWD" -w "$PWD" goreleaser/goreleaser:latest release --snapshot --clean
+version: 2
 project_name: smash
 
 before:
@@ -16,7 +17,7 @@ release:
   make_latest: true
 
 snapshot:
-  name_template: '{{ incpatch .Version }}-{{.ShortCommit}}'
+  version_template: '{{ incpatch .Version }}-{{.ShortCommit}}'
 builds:
   - env:
       - CGO_ENABLED=0
@@ -47,9 +48,9 @@ archives:
       - LICENSE
     format_overrides:
       - goos: windows
-        format: zip
+        formats: [zip]
       - goos: darwin
-        format: zip
+        formats: [zip]
     name_template: >-
       {{ .ProjectName }}_v{{- .Version }}_{{- if eq .Os "darwin" }}macos_{{- else }}{{ .Os }}_{{ end }}{{- .Arch }}
 
@@ -59,45 +60,38 @@ changelog:
     exclude:
       - "^Merge"
 
-dockers:
-  - image_templates:
-      - "ghcr.io/thushan/{{ .ProjectName }}:{{ .Version }}-amd64"
-      - "ghcr.io/thushan/{{ .ProjectName }}:latest-amd64"
-    use: buildx
-    dockerfile: Dockerfile
-    build_flag_templates:
-      - "--platform=linux/amd64"
-      - "--label=org.opencontainers.image.title={{ .ProjectName }}"
-      - "--label=org.opencontainers.image.description=Fast duplicate file finder"
-      - "--label=org.opencontainers.image.url=https://github.com/thushan/{{ .ProjectName }}"
-      - "--label=org.opencontainers.image.source=https://github.com/thushan/{{ .ProjectName }}"
-      - "--label=org.opencontainers.image.version={{ .Version }}"
-      - "--label=org.opencontainers.image.created={{ .Date }}"
-      - "--label=org.opencontainers.image.revision={{ .FullCommit }}"
-      - "--label=org.opencontainers.image.licenses=Apache-2.0"
-  - image_templates:
-      - "ghcr.io/thushan/{{ .ProjectName }}:{{ .Version }}-arm64"
-      - "ghcr.io/thushan/{{ .ProjectName }}:latest-arm64"
-    use: buildx
-    dockerfile: Dockerfile
-    build_flag_templates:
-      - "--platform=linux/arm64"
-      - "--label=org.opencontainers.image.title={{ .ProjectName }}"
-      - "--label=org.opencontainers.image.description=Fast duplicate file finder"
-      - "--label=org.opencontainers.image.url=https://github.com/thushan/{{ .ProjectName }}"
-      - "--label=org.opencontainers.image.source=https://github.com/thushan/{{ .ProjectName }}"
-      - "--label=org.opencontainers.image.version={{ .Version }}"
-      - "--label=org.opencontainers.image.created={{ .Date }}"
-      - "--label=org.opencontainers.image.revision={{ .FullCommit }}"
-      - "--label=org.opencontainers.image.licenses=Apache-2.0"
-    goarch: arm64
+dockers_v2:
+  - &smash_image
+    id: smash
+    images:
+      - "ghcr.io/thushan/{{ .ProjectName }}"
+    tags:
+      - "{{ .Version }}"
+      - "{{ if and (not .IsSnapshot) (not .Prerelease) }}latest{{ end }}"
+    platforms: [linux/amd64, linux/arm64]
+    labels:
+      org.opencontainers.image.title: "{{ .ProjectName }}"
+      org.opencontainers.image.description: "Fast duplicate file finder"
+      org.opencontainers.image.url: "https://github.com/thushan/{{ .ProjectName }}"
+      org.opencontainers.image.source: "https://github.com/thushan/{{ .ProjectName }}"
+      org.opencontainers.image.version: "{{ .Version }}"
+      org.opencontainers.image.created: "{{ .Date }}"
+      org.opencontainers.image.revision: "{{ .FullCommit }}"
+      org.opencontainers.image.licenses: Apache-2.0
 
-docker_manifests:
-  - name_template: "ghcr.io/thushan/{{ .ProjectName }}:{{ .Version }}"
-    image_templates:
-      - "ghcr.io/thushan/{{ .ProjectName }}:{{ .Version }}-amd64"
-      - "ghcr.io/thushan/{{ .ProjectName }}:{{ .Version }}-arm64"
-  - name_template: "ghcr.io/thushan/{{ .ProjectName }}:latest"
-    image_templates:
-      - "ghcr.io/thushan/{{ .ProjectName }}:latest-amd64"
-      - "ghcr.io/thushan/{{ .ProjectName }}:latest-arm64"
+  # Retain the architecture-specific tags published by v1.0.0.
+  # GoReleaser already adds these suffixes to local snapshots.
+  - <<: *smash_image
+    id: smash-amd64
+    disable: "{{ .IsSnapshot }}"
+    platforms: [linux/amd64]
+    tags:
+      - "{{ .Version }}-amd64"
+      - "{{ if not .Prerelease }}latest-amd64{{ end }}"
+  - <<: *smash_image
+    id: smash-arm64
+    disable: "{{ .IsSnapshot }}"
+    platforms: [linux/arm64]
+    tags:
+      - "{{ .Version }}-arm64"
+      - "{{ if not .Prerelease }}latest-arm64{{ end }}"
