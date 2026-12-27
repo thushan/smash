@@ -82,6 +82,7 @@ func TestAppConcurrentFileProcessing(t *testing.T) {
 					SliceThreshold:  102400,
 					Recurse:         true,
 					Silent:          true,
+					OutputFile:      filepath.Join(t.TempDir(), "report.json"),
 					HideProgress:    true,
 					ShowTop:         10,
 					ProgressUpdate:  5,
@@ -100,11 +101,7 @@ func TestAppConcurrentFileProcessing(t *testing.T) {
 			}
 
 			// Verify results
-			duplicateCount := 0
-			app.Session.Dupes.Range(func(key string, value *DuplicateFiles) bool {
-				duplicateCount++
-				return true
-			})
+			duplicateCount := app.Session.Dupes.Size()
 
 			expectedDuplicates := 3 // 3 sets of duplicates
 			if duplicateCount != expectedDuplicates {
@@ -148,7 +145,7 @@ func TestAppWithInvalidConfiguration(t *testing.T) {
 				MaxWorkers: -1,
 			},
 			wantError:   true,
-			errorString: "maxworkers cannot be below zero",
+			errorString: "max-workers must be at least 1",
 		},
 	}
 
@@ -211,6 +208,7 @@ func TestAppMemoryUsageUnderLoad(t *testing.T) {
 			SliceThreshold: 102400,
 			Recurse:        true,
 			Silent:         true,
+			HideOutput:     true,
 			HideProgress:   true,
 			ShowTop:        10,
 			ProgressUpdate: 5,
@@ -287,6 +285,7 @@ func TestAppRaceConditions(t *testing.T) {
 					SliceSize:       8192,
 					SliceThreshold:  102400,
 					Silent:          true,
+					HideOutput:      true,
 					HideProgress:    true,
 					ShowTop:         10,
 					ProgressUpdate:  5,

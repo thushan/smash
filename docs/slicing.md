@@ -1,225 +1,56 @@
-# File Slicing in Smash
+# File slicing in Smash
 
-This document explains how smash's file slicing algorithm works and why it's effective for finding duplicates in large files (or really blobs of bytes).
+Smash can read a few ranges of a large file to find **possible duplicates** with limited I/O. Two files can have identical samples and differ anywhere between them. Treat a sampled match as a reason to check the files more closely.
 
-While smash only supports file system files, the slicing is designed for cloud storage comparisons (where we don't need to download entire files) and for local file systems where we want to minimize I/O for large files.
+```sh
+# Fast first pass
+smash -r -o candidates.json /media/photos
 
-## Overview
-
-Instead of hashing entire files, smash divides files into segments and hashes specific slices. This approach significantly reduces I/O for large files while maintaining high accuracy for duplicate detection.
-
-## How Slicing Works
-
-### Basic Process
-
-```mermaid
-graph TD
-    A[File Input] --> B{File Size Check}
-    B -->|< Threshold| C[Hash Entire File]
-    B -->|>= Threshold| D[Calculate Slice Positions]
-    D --> E[Read Slice 1]
-    D --> F[Read Slice 2]
-    D --> G[Read Slice 3]
-    D --> H[Read Slice N]
-    E --> I[Combine Hashes]
-    F --> I
-    G --> I
-    H --> I
-    C --> J[Final Hash]
-    I --> J
+# Read every eligible file in full
+smash -r --disable-slicing --algorithm=sha256 -o full.json /media/photos
 ```
 
-### Slice Distribution
+The hash algorithm and the amount of data read are independent. Selecting SHA-256 alone still permits slicing. A full-file hash covers all bytes read. Smash does not perform a byte-by-byte comparison.
 
-For a file larger than the threshold, smash distributes slices across the file:
+## When Smash reads the whole file
 
-```mermaid
-graph LR
-    subgraph "File Layout"
-        A[Start] --> B[Slice 1]
-        B --> C[...]
-        C --> D[Slice 2]
-        D --> E[...]
-        E --> F[Slice 3]
-        F --> G[...]
-        G --> H[Slice 4]
-        H --> I[End]
-    end
+The [slicer](../pkg/slicer/slicer.go) applies size filters first. Empty files are tracked separately when requested. For a non-empty regular file, any of these conditions causes a full read.
+
+- `--disable-slicing` is set.
+- The file is smaller than `--slice-threshold` or cannot fit all the configured slices without overlap.
+- The [text probe](../pkg/slicer/formats.go) recognises the first 1,024 bytes as text. The probe is a heuristic. A binary file with a long text header can trigger a full read.
+
+Use `--disable-autotext` to skip the probe. This permits sampling large text files as well. The size and threshold rules still apply.
+
+## Sample layout
+
+| CLI flag | Default | Behaviour |
+|---|---:|---|
+| `--slices` | 4 | Number of **middle** blocks, from 4 to 128. Smash adds a head and a tail. |
+| `--slice-size` | 8,192 | Bytes per block, minimum 8,192. |
+| `--slice-threshold` | 102,400 | Smallest eligible file in bytes, minimum 102,400. |
+| `--disable-meta` | false | Omit the encoded file size from the sampled hash. Groups still require equal file sizes. |
+
+For a file of size S, block size B and N middle blocks, the stride is `floor((S - 2B) / N)`. Smash reads blocks at offsets 0, each multiple of the stride from 1 through N, and S − B.
+
+For example, a 1,024,000-byte binary with the defaults has [these offsets](../pkg/slicer/slicer_test.go).
+
+```text
+Head           0
+Middle   251,904   503,808   755,712   1,007,616
+Tail   1,015,808
 ```
 
-## Parameters
+That gives **6 × 8 KiB = 48 KiB** of file data in the hash. With automatic text detection there is also a 1 KiB probe overlapping the head. A default sliced read requests 49 KiB from the reader, regardless of whether the file is 1 MiB or 10 GiB. Filesystem caching and read-ahead affect physical I/O.
 
-### Slice Configuration
+## Reading the report
 
-- **`--slices`** (default: 4)
-  - Number of slices to extract from each file
-  - More slices = higher accuracy but more I/O
-  - Range: 1-128
+Inspect `fullHash` on each member of a group, including the first file. To list groups containing at least one sampled file, run
 
-- **`--slice-size`** (default: 8192 bytes)
-  - Size of each slice in bytes
-  - Larger slices = more data hashed per position
-  - Typical range: 4KB-64KB
-
-- **`--slice-threshold`** (default: 102400 bytes / 100KB)
-  - Files smaller than this are hashed entirely
-  - Prevents overhead for small files
-  - Set to 0 to slice all files
-
-### Calculation Example
-
-For a 10GB file with default settings:
-- File size: 10,737,418,240 bytes
-- Slices: 4
-- Slice size: 8,192 bytes
-- Total data hashed: 32,768 bytes (0.0003% of file)
-
-## Slice Positioning Algorithm
-
-Smash uses an intelligent positioning algorithm to ensure good coverage:
-
-1. **First slice**: Always at the beginning (offset 0)
-2. **Last slice**: Always includes the end of file
-3. **Middle slices**: Distributed evenly across the file
-
-### Position Calculation
-
-For a file of size `S` with `N` slices:
-```
-slice_positions = [
-    0,                          # First slice
-    S/(N-1),                    # Second slice
-    S/(N-1) * 2,                # Third slice
-    ...
-    S - slice_size              # Last slice
-]
+```sh
+jq '.analysis.dupes[] | select(any((., .duplicates[]); .fullHash == false))' candidates.json
 ```
 
-## Text File Detection
+Changing byte 65,536 in a 1 MiB binary leaves the default samples unchanged. That can produce a **false positive**, even with a strong hash algorithm. Files with large zero-filled regions or repeated headers deserve particular care. More slices can expose more differences, but only a full read covers every offset.
 
-Smash automatically detects text files and may hash them entirely regardless of size:
-
-1. Reads first 8KB of file
-2. Checks for text patterns
-3. If detected as text and `--disable-autotext` is not set:
-   - Small text files: Hashed entirely
-   - Large text files: May use different slice strategy
-
-## Benefits of Slicing
-
-### Performance
-- **Reduced I/O**: Read only ~32KB instead of entire multi-GB files
-- **Faster processing**: 100-1000x speedup for large files
-- **Lower memory usage**: No need to load entire files
-
-### Accuracy
-- **High duplicate detection rate**: Strategic slice positioning catches most duplicates
-- **Configurable precision**: Increase slices for higher accuracy
-- **Full hash fallback**: Small files still get complete hashing
-
-### Scalability
-- **Network friendly**: Minimal data transfer for remote filesystems
-- **SSD friendly**: Reduced wear from reading entire large files
-- **Parallelizable**: Each file's slices can be processed independently
-
-## When to Adjust Slicing
-
-### Increase Slices
-- Working with similar files (e.g., incremental backups)
-- Need higher confidence in results
-- Have fast storage (NVMe SSD)
-
-```bash
-# High accuracy mode
-smash -r --slices=16 --slice-size=16384 ~/backups
-```
-
-### Decrease Slices
-- Working over slow network connections
-- Processing many files quickly
-- Initial rough scan
-
-```bash
-# Fast scan mode
-smash -r --slices=2 --slice-size=4096 ~/network-share
-```
-
-### Disable Slicing
-- Critical data requiring 100% accuracy
-- Small file collections
-- Compliance/audit requirements
-
-```bash
-# Full file hashing
-smash -r --disable-slicing ~/financial-records
-```
-
-## Limitations and Considerations
-
-### False Negatives
-Slicing may miss duplicates if:
-- Files differ only in unsampled regions
-- Files have identical sampled regions but differ elsewhere
-
-The probability is extremely low with default settings but increases with fewer slices.
-
-### File Types
-Some file types benefit more from slicing:
-- **Best**: Media files (video, images, audio)
-- **Good**: Archives, databases, disk images
-- **Mixed**: Documents (often compressed)
-- **Least benefit**: Already compressed files
-
-### Special Cases
-
-#### Sparse Files
-Smash handles sparse files correctly, reading actual data blocks rather than zeros.
-
-#### Growing Files
-Files being actively written may produce inconsistent results. Smash detects size changes during processing.
-
-#### Encrypted Files
-Encrypted files with different keys will appear different even if the plaintext is identical.
-
-## Performance Comparison
-
-Typical performance for a 1GB file:
-
-| Method | Data Read | Time | Accuracy |
-|--------|-----------|------|----------|
-| Full Hash | 1 GB | 2-5s | 100% |
-| Slicing (default) | 32 KB | 10-50ms | ~99.9% |
-| Slicing (2 slices) | 16 KB | 5-25ms | ~99% |
-
-## Implementation Details
-
-The slicing implementation can be found in:
-- `pkg/slicer/slicer.go` - Core slicing logic
-- `pkg/slicer/formats.go` - File type detection
-
-Key functions:
-- `SliceFS()` - Main entry point for slicing
-- `calculateSlicePositions()` - Determines where to read
-- `hashSlices()` - Performs the actual hashing
-
-## Best Practices
-
-1. **Start with defaults**: The default settings work well for most use cases
-2. **Test on sample data**: Verify accuracy with known duplicates
-3. **Monitor performance**: Use `--nerd-stats` to see slicing efficiency
-4. **Adjust gradually**: Change one parameter at a time
-5. **Document settings**: Record custom settings for reproducibility
-
-## FAQ
-
-**Q: Will slicing miss duplicates?**
-A: Extremely unlikely with default settings. The probability of identical slices in different files is astronomically low.
-
-**Q: Should I disable slicing for important data?**
-A: For critical applications where 100% accuracy is required, use `--disable-slicing`.
-
-**Q: How do I know if slicing is working?**
-A: Use `--verbose` mode to see slicing decisions for each file.
-
-**Q: Can I change slicing per file type?**
-A: Not currently, but this is planned for a future release.
+On a slow share, try fewer workers before increasing the slice count. For actively changing files, scan a stable snapshot if one is available. A short read can fail the scan of a file, but concurrent writes of the same length and growth beyond its initial size may go undetected.

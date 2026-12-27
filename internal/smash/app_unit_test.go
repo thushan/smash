@@ -33,7 +33,16 @@ func TestAppValidateArgs(t *testing.T) {
 				ShowTop:    10,
 			},
 			wantError: true,
-			errorMsg:  "maxworkers cannot be below zero",
+			errorMsg:  "max-workers must be at least 1",
+		},
+		{
+			name: "zero workers",
+			flags: Flags{
+				MaxWorkers: 0, ShowTop: 10, ProgressUpdate: 5,
+				Slices: 4, SliceSize: 8192, SliceThreshold: 102400,
+			},
+			wantError: true,
+			errorMsg:  "max-workers must be at least 1",
 		},
 		{
 			name: "negative slice size",
@@ -59,7 +68,7 @@ func TestAppValidateArgs(t *testing.T) {
 				ProgressUpdate: 1,
 			},
 			wantError: true,
-			errorMsg:  `defaultSlices cannot be less than '\x04'`,
+			errorMsg:  "slices cannot be less than 4",
 		},
 		{
 			name: "negative min size",

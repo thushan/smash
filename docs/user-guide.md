@@ -67,6 +67,8 @@ smash -r --min-size=1048576 --max-size=104857600 ~/data
 ```
 
 ### Exclusion Patterns
+
+Quote globs so your shell passes them to Smash. Each comma-separated pattern matches a whole file or directory name at any depth. A pattern containing `/` matches a path relative to the scan root. Use forward slashes on all platforms. Patterns are case-sensitive. An invalid pattern exits with an error.
 ```bash
 # Exclude multiple directories
 smash -r --exclude-dir=.git,.svn,node_modules ~/projects
@@ -130,8 +132,8 @@ smash -r --algorithm=xxhash ~/data
 # Balanced speed/distribution
 smash -r --algorithm=murmur3 ~/data
 
-# Cryptographic verification
-smash -r --algorithm=sha256 ~/data
+# SHA-256 over complete files
+smash -r --disable-slicing --algorithm=sha256 ~/data
 ```
 
 ## Working with Large Files
@@ -169,50 +171,52 @@ smash -r \
 
 ## Report Analysis
 
-### Basic Duplicate Extraction
-```bash
-# List all duplicate files
-jq -r '.analysis.dupes[].files[].path' report.json
+The v1 report puts the first file directly on each entry in `.analysis.dupes`. The other members are in its `.duplicates` array. The first file can vary with worker scheduling. Review the whole group before deciding which copy to keep.
 
-# Count duplicate sets
+Each `.location` identifies a scan root, `.path` is the relative parent directory and `.filename` is the final component. A file directly under the root has path `.`. The display examples use forward slashes. For automation, retain the structured fields so unusual filenames stay intact.
+
+### Basic Duplicate Extraction
+
+```bash
+# Show every group member, including the first file
+jq -r '.analysis.dupes[] | (., .duplicates[]) | [.location, .path, .filename] | join("/")' report.json
+
+# Count groups
 jq '.analysis.dupes | length' report.json
 
-# Total space wasted
-jq '.analysis.summary.spaceWasted' report.json
+# Estimate the logical bytes in extra copies
+jq '.summary.duplicateFileSize' report.json
 ```
+
+This estimate includes sampled matches and may include multiple paths to the same underlying file. Hardlinks, sparse files and shared storage blocks can change the actual space recoverable.
 
 ### Finding Specific Duplicates
+
 ```bash
-# Files larger than 100MB
-jq '.analysis.dupes[] | select(.files[0].size > 104857600)' report.json
+# Groups larger than 100 MiB per file
+jq '.analysis.dupes[] | select(.size > 104857600)' report.json
 
-# Duplicates in specific directory
-jq '.analysis.dupes[].files[] | select(.path | startswith("/home/user/Downloads"))' report.json
+# Members from a particular scan root
+jq '.analysis.dupes[] | (., .duplicates[]) | select(.location == "/home/user/Downloads")' report.json
 
-# Group by hash
-jq -r '.analysis.dupes[] | "\(.files[0].hash): \(.files | map(.path) | join(", "))"' report.json
+# Groups with at least one sampled file
+jq '.analysis.dupes[] | select(any((., .duplicates[]); .fullHash == false))' report.json
 ```
 
-### Empty File Analysis
-```bash
-# List all empty files
-jq -r '.analysis.empty[].path' report.json
+A sampled match can hide differences between slices. Read [how slicing works](slicing.md) before making changes to your files. To compare full-file hashes, run `smash -r --disable-slicing --algorithm=sha256 -o full.json ~/data`.
 
-# Count empty files by directory
-jq -r '.analysis.empty[].path | split("/")[:-1] | join("/")' report.json | sort | uniq -c
+### Empty Files and Errors
+
+```bash
+# Include empty files explicitly
+smash -r --ignore-empty=false -o report.json ~/data
+jq -r '.analysis.empty[] | [.location, .path, .filename] | join("/")' report.json
+
+# Inspect reported failures
+jq '.analysis.fails[]' report.json
 ```
 
-### Creating Action Scripts
-```bash
-# Generate rm commands for duplicates (keeping first)
-jq -r '.analysis.dupes[].files[1:][].path | "rm -i \"\(.)\""' report.json > remove_dupes.sh
-
-# Create hardlink script
-jq -r '.analysis.dupes[] | 
-  .files[0].path as $keep | 
-  .files[1:][] | 
-  "ln -f \"\($keep)\" \"\(.path)\""' report.json > create_links.sh
-```
+A report write failure returns a nonzero exit status even with `--silent`. Choose a dedicated output path outside your scan roots. An existing file at that path will be overwritten.
 
 ## Common Use Cases
 
@@ -279,7 +283,7 @@ Smash can be run in a Docker container, which is useful for consistent environme
 docker pull ghcr.io/thushan/smash:latest
 
 # Basic scan of current directory
-docker run -t --rm -v "$PWD:/data" ghcr.io/thushan/smash:latest -r /data
+docker run -t --rm -v "$PWD:/data" ghcr.io/thushan/smash:latest -r --no-output /data
 
 # Scan with JSON output
 docker run -t --rm -v "$PWD:/data" ghcr.io/thushan/smash:latest -r -o /data/report.json /data
@@ -291,16 +295,16 @@ Docker containers are isolated from your host filesystem. You need to mount dire
 
 ```bash
 # Mount current directory as /data (read-only recommended for scanning)
-docker run -t --rm -v "$PWD:/data:ro" ghcr.io/thushan/smash:latest -r /data
+docker run -t --rm -v "$PWD:/data:ro" ghcr.io/thushan/smash:latest -r --no-output /data
 
 # Mount multiple directories
 docker run -t --rm \
   -v "$HOME/Documents:/docs:ro" \
   -v "$HOME/Pictures:/pics:ro" \
-  ghcr.io/thushan/smash:latest -r /docs /pics
+  ghcr.io/thushan/smash:latest -r --no-output /docs /pics
 
 # Windows PowerShell syntax
-docker run -t --rm -v "${PWD}:/data:ro" ghcr.io/thushan/smash:latest -r /data
+docker run -t --rm -v "${PWD}:/data:ro" ghcr.io/thushan/smash:latest -r --no-output /data
 ```
 
 ### Output File Handling
@@ -316,7 +320,7 @@ docker run -t --rm \
   ghcr.io/thushan/smash:latest -r -o /output/report.json /data
 
 # Now you can read the report on your host
-cat ./output/report.json | jq '.analysis.summary'
+jq '.summary' ./output/report.json
 
 # Use different output directories for different scans
 mkdir -p ./reports/photos ./reports/documents
@@ -341,10 +345,9 @@ docker run -t --rm \
 #### Custom Algorithm and Filtering
 ```bash
 docker run -t --rm -v "$PWD:/data:ro" ghcr.io/thushan/smash:latest \
-  -r --algorithm=murmur3 \
+  -r --no-output --algorithm=murmur3 \
   --exclude-dir=.git,node_modules \
-  --min-size=1048576 \
-  -o /data/large-files.json /data
+  --min-size=1048576 /data
 ```
 
 #### Performance Tuning in Docker
@@ -355,14 +358,14 @@ docker run -t --rm \
   --memory="1g" \
   -v "$PWD:/data:ro" \
   ghcr.io/thushan/smash:latest \
-  -r --max-workers=8 --max-threads=8 /data
+  -r --no-output --max-workers=8 --max-threads=8 /data
 ```
 
 #### Using Specific Versions
 ```bash
 # Use a specific version tag
 docker pull ghcr.io/thushan/smash:v1.0.0
-docker run -t --rm -v "$PWD:/data:ro" ghcr.io/thushan/smash:v1.0.0 -r /data
+docker run -t --rm -v "$PWD:/data:ro" ghcr.io/thushan/smash:v1.0.0 -r --no-output /data
 ```
 
 ### Docker in CI/CD
@@ -422,7 +425,7 @@ Run with: `docker-compose run --rm smash`
 **No coloured output**
 ```bash
 # Always use -t flag
-docker run -t --rm -v "$PWD:/data" ghcr.io/thushan/smash:latest -r /data
+docker run -t --rm -v "$PWD:/data" ghcr.io/thushan/smash:latest -r --no-output /data
 ```
 
 **Permission denied errors**
@@ -466,8 +469,8 @@ smash -r --max-workers=8 ~/data
 
 **False positives**
 ```bash
-# Use more slices and full file hashing for critical data
-smash -r --slices=16 --disable-slicing ~/important
+# Hash all bytes for important files
+smash -r --disable-slicing --algorithm=sha256 ~/important
 ```
 
 **Missing duplicates**
@@ -485,7 +488,7 @@ smash -r \
 **Report too large**
 ```bash
 # Limit output to significant duplicates
-smash -r --min-size=10485760 --show-top=100 ~/data
+smash -r --min-size=10485760 ~/data
 ```
 
 **Can't parse report**
@@ -522,27 +525,21 @@ mkdir -p "$REPORT_DIR"
   /data
 ```
 
-### Git Hook for Repository Scanning
-```bash
-#!/bin/bash
-# .git/hooks/pre-commit
-smash --no-output --exclude-dir=.git . || {
-  echo "Duplicate files detected!"
-  exit 1
-}
-```
-
 ### Monitoring Script
+
+Smash can exit successfully when it finds duplicates. Check the report itself when using a threshold in automation.
+
 ```bash
 #!/bin/bash
-# monitor-duplicates.sh
-THRESHOLD=1073741824  # 1GB
+set -eu
+THRESHOLD=1073741824  # 1 GiB
 REPORT=$(mktemp)
-smash -r --silent -o "$REPORT" "$1"
-WASTE=$(jq '.analysis.summary.spaceWasted // 0' "$REPORT")
-if [ "$WASTE" -gt "$THRESHOLD" ]; then
-  echo "Warning: $WASTE bytes wasted in duplicates"
-  jq -r '.analysis.dupes[] | "\(.files | length) copies: \(.files[0].path)"' "$REPORT"
+trap 'rm -f "$REPORT"' EXIT
+smash -r --silent --disable-slicing --algorithm=sha256 -o "$REPORT" "$1"
+jq -e '.summary.totalFileFails == 0' "$REPORT" > /dev/null
+BYTES=$(jq -e '.summary.duplicateFileSize' "$REPORT")
+if [ "$BYTES" -gt "$THRESHOLD" ]; then
+  echo "Found $BYTES logical bytes in extra copies"
+  jq '.analysis.dupes[] | {hash, copies: (1 + (.duplicates | length))}' "$REPORT"
 fi
-rm -f "$REPORT"
 ```

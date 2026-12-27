@@ -32,17 +32,17 @@ func TestSlicingSupported_OnTextBytesFile(t *testing.T) {
 	fsSize := len(binary)
 	reader := bytes.NewReader(binary)
 
-	expected := true
+	expected := false
 
 	runSlicingSupportTest(reader, int64(fsSize), expected, t)
 }
 
 func TestSlicingSupported_OnTextStringFile(t *testing.T) {
-	stexty := "OMG THIS IS TEXT!"
+	stexty := "OMG\r\nTHIS IS TEXT!"
 	fsSize := len(stexty)
 	reader := strings.NewReader(stexty)
 
-	expected := true
+	expected := false
 
 	runSlicingSupportTest(reader, int64(fsSize), expected, t)
 }

@@ -27,7 +27,7 @@ func TestSlicingSupportedConcurrent(t *testing.T) {
 			name:     "text data",
 			data:     []byte("Hello, World! This is a text file."),
 			size:     34,
-			expected: true, // slicingSupported returns true when read succeeds
+			expected: false,
 		},
 		{
 			name:     "empty data",
@@ -112,9 +112,8 @@ func TestDetectBufferPoolRaceCondition(t *testing.T) {
 	// Verify results are consistent
 	for w := 0; w < workers; w++ {
 		for f := 0; f < filesPerWorker; f++ {
-			// slicingSupported returns true for most cases except tiny files
-			// The actual logic doesn't depend on text vs binary for normal reads
-			expected := true
+			// Only the first input is plain text.
+			expected := (w+f)%len(testData) != 0
 			if results[w][f] != expected {
 				t.Errorf("worker %d file %d: inconsistent result, possible race condition", w, f)
 			}

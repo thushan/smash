@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"sync"
 
+	"github.com/thushan/smash/pkg/analysis"
 	"github.com/thushan/smash/pkg/indexer"
 
 	"github.com/puzpuzpuz/xsync/v4"
@@ -33,7 +34,7 @@ type EmptyFiles struct {
 	sync.RWMutex
 }
 
-func SummariseSmashedFile(stats slicer.SlicerStats, ffs *indexer.FileFS, ms int64, duplicates *xsync.Map[string, *DuplicateFiles], empty *EmptyFiles) {
+func SummariseSmashedFile(stats slicer.SlicerStats, ffs *indexer.FileFS, ms int64, duplicates *xsync.Map[analysis.Item, *DuplicateFiles], empty *EmptyFiles) {
 	file := File{
 		Hash:        hex.EncodeToString(stats.Hash),
 		Filename:    ffs.Name,
@@ -50,10 +51,10 @@ func SummariseSmashedFile(stats slicer.SlicerStats, ffs *indexer.FileFS, ms int6
 		empty.Files = append(empty.Files, file)
 		empty.Unlock()
 	} else {
-		dupes, _ := duplicates.LoadOrStore(file.Hash, &DuplicateFiles{
-			Files:   []File{},
-			RWMutex: sync.RWMutex{},
-		})
+		// Size is part of the group identity even when --disable-meta
+		// excludes it from the sampled hash.
+		key := analysis.Item{Key: file.Hash, Size: file.FileSize}
+		dupes, _ := duplicates.LoadOrStore(key, &DuplicateFiles{})
 		dupes.Lock()
 		dupes.Files = append(dupes.Files, file)
 		dupes.Unlock()

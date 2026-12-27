@@ -1,6 +1,7 @@
 package indexer
 
 import (
+	"io/fs"
 	"reflect"
 	"testing"
 	"testing/fstest"
@@ -322,4 +323,31 @@ func createMockFS(files []string) fstest.MapFS {
 		fs[file] = &fstest.MapFile{}
 	}
 	return fs
+}
+
+func TestExclusionGlobs(t *testing.T) {
+	got := walkDirectoryTestRunner([]string{
+		"nested/build/a", "nested/builds/b", "nested/file.log", "file.log.1",
+		"nested/.git/config", "nested/agit/config", "target/data", "elsewhere/data",
+	}, []string{"build", ".git"}, []string{"*.log", "target/*"}, false, WalkConfig{Recurse: true}, t)
+	want := []string{"elsewhere/data", "file.log.1", "nested/agit/config", "nested/builds/b"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("walked %v, want %v", got, want)
+	}
+}
+
+func TestWalkSkipsNonRegularEntries(t *testing.T) {
+	files := fstest.MapFS{
+		"file": {},
+		"link": {Mode: fs.ModeSymlink, Data: []byte("file")},
+		"pipe": {Mode: fs.ModeNamedPipe},
+	}
+	out := make(chan *FileFS, len(files))
+	if err := New().WalkDirectory(files, ".", WalkConfig{}, out); err != nil {
+		t.Fatal(err)
+	}
+	close(out)
+	if got := channelFileToSliceOfFiles(out); !reflect.DeepEqual(got, []string{"file"}) {
+		t.Fatalf("walked %v, want only file", got)
+	}
 }

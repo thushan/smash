@@ -1,6 +1,9 @@
 package smash
 
 import (
+	"path/filepath"
+	"slices"
+
 	"github.com/dustin/go-humanize"
 	"github.com/thushan/smash/pkg/analysis"
 
@@ -30,6 +33,9 @@ func (app *App) PrintRunAnalysis(ignoreEmptyFiles bool) {
 	totalDuplicates := app.Summary.DuplicateFiles
 
 	theme.StyleHeading.Println("---| Duplicate Files (", totalDuplicates, ")")
+	if app.Summary.HasSampledMatches {
+		theme.Warn.Println("Results include sampled matches. Use --disable-slicing to hash complete files before acting.")
+	}
 
 	if duplicates.Size() == 0 || len(topFiles) == 0 {
 		theme.Println(theme.ColourSuccess("No duplicates found :-)"))
@@ -38,7 +44,7 @@ func (app *App) PrintRunAnalysis(ignoreEmptyFiles bool) {
 		if !app.Flags.HideTopList {
 			theme.StyleSubHeading.Println("---[ Top ", app.Flags.ShowTop, " Duplicates ]---")
 			for _, tf := range topFiles {
-				if files, ok := duplicates.Load(tf.Key); ok {
+				if files, ok := duplicates.Load(tf); ok {
 					displayFiles(files.Files)
 				}
 			}
@@ -46,7 +52,7 @@ func (app *App) PrintRunAnalysis(ignoreEmptyFiles bool) {
 
 		if app.Flags.ShowDuplicates {
 			theme.StyleSubHeading.Println("---[ All Duplicates ]---")
-			duplicates.Range(func(hash string, files *DuplicateFiles) bool {
+			duplicates.Range(func(_ analysis.Item, files *DuplicateFiles) bool {
 				displayFiles(files.Files)
 				return true
 			})
@@ -81,7 +87,7 @@ func displayFiles(files []File) {
 		} else {
 			dupeSize = " "
 		}
-		theme.Println(theme.ColourFilename(root.Path), " ", theme.ColourFileSize(root.FileSizeF), dupeSize, theme.ColourHash(root.Hash))
+		theme.Println(theme.ColourFilename(filepath.Join(root.Location, root.Path)), " ", theme.ColourFileSize(root.FileSizeF), dupeSize, theme.ColourHash(root.Hash))
 		printSmashHits(dupes)
 	}
 }
@@ -95,7 +101,7 @@ func printSmashHits(files []File) {
 		} else {
 			subTree = TreeLastChild
 		}
-		theme.Println(theme.ColourFolderHierarchy(subTree), theme.ColourFilenameA(file.Path))
+		theme.Println(theme.ColourFolderHierarchy(subTree), theme.ColourFilenameA(filepath.Join(file.Location, file.Path)))
 	}
 }
 
@@ -110,23 +116,23 @@ func (app *App) generateRunSummary(totalFiles int64) {
 	totalDuplicates := 0
 	totalUniqueFiles := int64(duplicates.Size())
 	totalDuplicateSize := uint64(0)
+	hasSampledMatches := false
 	totalFailFileCount := int64(session.Fails.Size())
 	totalEmptyFileCount := int64(len(emptyFiles))
 
-	duplicates.Range(func(hash string, df *DuplicateFiles) bool {
+	duplicates.Range(func(key analysis.Item, df *DuplicateFiles) bool {
 		files := df.Files
 		duplicateFiles := len(files) - 1
 		if duplicateFiles == 0 {
 			// prune unique files
-			duplicates.Delete(hash)
+			duplicates.Delete(key)
 		} else {
-			root := files[0]
-
-			topFiles.Add(analysis.Item{Key: hash, Size: root.FileSize})
+			topFiles.Add(key)
+			hasSampledMatches = hasSampledMatches || slices.ContainsFunc(files, func(f File) bool { return !f.FullHash })
 
 			totalDuplicates += duplicateFiles
 			if duplicateFiles >= 0 {
-				totalDuplicateSize += root.FileSize * uint64(duplicateFiles)
+				totalDuplicateSize += key.Size * uint64(duplicateFiles)
 			}
 		}
 		return true
@@ -138,6 +144,7 @@ func (app *App) generateRunSummary(totalFiles int64) {
 		UniqueFiles:        totalUniqueFiles,
 		EmptyFiles:         totalEmptyFileCount,
 		DuplicateFiles:     int64(totalDuplicates),
+		HasSampledMatches:  hasSampledMatches,
 		DuplicateFileSize:  totalDuplicateSize,
 		DuplicateFileSizeF: humanize.Bytes(totalDuplicateSize),
 		ElapsedTime:        app.Session.EndTime - app.Session.StartTime,

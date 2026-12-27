@@ -2,9 +2,10 @@ package indexer
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
+	"path"
 	"path/filepath"
-	"regexp"
 	"strings"
 )
 
@@ -16,9 +17,6 @@ type FileFS struct {
 	FullName   string
 }
 type IndexerConfig struct {
-	dirMatcher  *regexp.Regexp
-	fileMatcher *regexp.Regexp
-
 	excludeSysFileFilter []string
 	excludeSysDirFilter  []string
 
@@ -36,10 +34,6 @@ func New() *IndexerConfig {
 	return &IndexerConfig{
 		IgnoreHiddenItems: true,
 		IgnoreSystemItems: true,
-		ExcludeFileFilter: nil,
-		ExcludeDirFilter:  nil,
-		dirMatcher:        nil,
-		fileMatcher:       nil,
 		excludeSysDirFilter: []string{
 			"System Volume Information", "$RECYCLE.BIN", "$MFT", /* Windows */
 			".Trash", ".Trash-1000", /* Linux */
@@ -53,20 +47,43 @@ func New() *IndexerConfig {
 }
 func NewConfigured(excludeDirFilter []string, excludeFileFilter []string, ignoreHiddenItems bool, ignoreSystemItems bool) *IndexerConfig {
 	indexer := New()
-	if len(excludeFileFilter) > 0 {
-		indexer.ExcludeFileFilter = excludeFileFilter
-		indexer.fileMatcher = regexp.MustCompile(strings.Join(excludeFileFilter, "|"))
-	}
-	if len(excludeDirFilter) > 0 {
-		indexer.ExcludeDirFilter = excludeDirFilter
-		indexer.dirMatcher = regexp.MustCompile(strings.Join(excludeDirFilter, "|"))
-	}
+	indexer.ExcludeFileFilter = excludeFileFilter
+	indexer.ExcludeDirFilter = excludeDirFilter
 	indexer.IgnoreHiddenItems = ignoreHiddenItems
 	indexer.IgnoreSystemItems = ignoreSystemItems
 	return indexer
 }
 
+// Validate checks the glob syntax before any files are sent to workers.
+func (config *IndexerConfig) Validate() error {
+	for _, patterns := range [][]string{config.ExcludeDirFilter, config.ExcludeFileFilter} {
+		for _, pattern := range patterns {
+			if _, err := path.Match(pattern, ""); err != nil {
+				return fmt.Errorf("invalid exclusion pattern %q: %w", pattern, err)
+			}
+		}
+	}
+	return nil
+}
+
+func excluded(patterns []string, name, relativePath string) bool {
+	for _, pattern := range patterns {
+		target := name
+		if strings.Contains(pattern, "/") {
+			target = relativePath
+		}
+		// Patterns are validated before the walk.
+		if match, _ := path.Match(pattern, target); match {
+			return true
+		}
+	}
+	return false
+}
+
 func (config *IndexerConfig) WalkDirectory(f fs.FS, root string, options WalkConfig, files chan *FileFS) error {
+	if err := config.Validate(); err != nil {
+		return err
+	}
 	const RootDir = "."
 	walkErr := fs.WalkDir(f, RootDir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -75,26 +92,24 @@ func (config *IndexerConfig) WalkDirectory(f fs.FS, root string, options WalkCon
 			}
 			return err
 		}
-		name := filepath.Clean(d.Name())
+		if path == RootDir {
+			return nil
+		}
+		name := d.Name()
 
 		isHiddenObj := config.IgnoreHiddenItems && config.isHidden(name)
 
 		if d.IsDir() {
 
 			isIgnoreDir := config.IgnoreSystemItems && config.isIgnored(name, config.excludeSysDirFilter)
-			isExludeDir := len(config.ExcludeDirFilter) > 0 && config.dirMatcher.MatchString(path)
-			dontRecurse := !options.Recurse && name != RootDir
-
-			if isHiddenObj || isIgnoreDir || isExludeDir || dontRecurse {
+			if !options.Recurse || isHiddenObj || isIgnoreDir || excluded(config.ExcludeDirFilter, name, path) {
 				return fs.SkipDir
 			}
 
 		} else {
 
 			isIgnoreFile := config.IgnoreSystemItems && config.isIgnored(name, config.excludeSysFileFilter)
-			isExludeFile := len(config.ExcludeFileFilter) > 0 && config.fileMatcher.MatchString(name)
-
-			if isHiddenObj || isIgnoreFile || isExludeFile {
+			if !d.Type().IsRegular() || isHiddenObj || isIgnoreFile || excluded(config.ExcludeFileFilter, name, path) {
 				return nil
 			}
 
