@@ -364,8 +364,8 @@ docker run -t --rm \
 #### Using Specific Versions
 ```bash
 # Use a specific version tag
-docker pull ghcr.io/thushan/smash:v1.0.0
-docker run -t --rm -v "$PWD:/data:ro" ghcr.io/thushan/smash:v1.0.0 -r --no-output /data
+docker pull ghcr.io/thushan/smash:1.0.1
+docker run -t --rm -v "$PWD:/data:ro" ghcr.io/thushan/smash:1.0.1 -r --no-output /data
 ```
 
 ### Docker in CI/CD

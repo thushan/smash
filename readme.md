@@ -95,7 +95,7 @@ docker run --rm -v "${PWD}:/data" -v "${PWD}/output:/output" ghcr.io/thushan/sma
   -r --silent -o /output/report.json /data
 
 # Use a specific version
-docker pull ghcr.io/thushan/smash:v1.0.0
+docker pull ghcr.io/thushan/smash:1.0.1
 ```
 
 **Important notes:**
