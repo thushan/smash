@@ -1,12 +1,9 @@
 package slicer
 
 import (
-	"bytes"
 	"io"
 	"sync"
 	"unicode/utf8"
-
-	"golang.org/x/tools/godoc/util"
 )
 
 const MaxReadBytes = 1024
@@ -38,14 +35,16 @@ func slicingSupported(sr *io.SectionReader, size uint64) bool {
 	if err != nil || n != len(prefix) {
 		return false
 	}
-	// IsText can ignore the last three bytes to allow a partial UTF-8 rune.
-	// A NUL anywhere in the prefix is a binary marker.
-	if bytes.IndexByte(prefix, 0) >= 0 {
-		return true
+	for len(prefix) > 0 {
+		r, width := utf8.DecodeRune(prefix)
+		if r == utf8.RuneError && width == 1 {
+			// The probe may end in the middle of a valid UTF-8 character.
+			return size <= MaxReadBytes || utf8.FullRune(prefix)
+		}
+		if r < ' ' && r != '\n' && r != '\r' && r != '\t' && r != '\f' {
+			return true
+		}
+		prefix = prefix[width:]
 	}
-	// Treat Windows line endings as text in the probe buffer only.
-	if bytes.Contains(prefix, []byte("\r\n")) {
-		prefix = bytes.ReplaceAll(prefix, []byte("\r\n"), []byte("\n"))
-	}
-	return !util.IsText(prefix)
+	return false
 }

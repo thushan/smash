@@ -47,6 +47,26 @@ func TestSlicingSupported_OnTextStringFile(t *testing.T) {
 	runSlicingSupportTest(reader, int64(fsSize), expected, t)
 }
 
+func TestSlicingSupportedUTF8Boundary(t *testing.T) {
+	prefix := strings.Repeat("a", MaxReadBytes-1)
+	for _, tc := range []struct {
+		name string
+		end  string
+		want bool
+	}{
+		{"split UTF-8 character", "界", false},
+		{"incomplete character at EOF", "\xe7", true},
+		{"invalid byte before boundary", "\xffmore", true},
+		{"NUL before boundary", "\x00more", true},
+		{"replacement character", "�", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := prefix + tc.end
+			runSlicingSupportTest(strings.NewReader(data), int64(len(data)), tc.want, t)
+		})
+	}
+}
+
 func TestSlicingSupported_OnInvalidBinaryFile(t *testing.T) {
 	filename := "./artefacts/test.1mb"
 	if binary, err := os.ReadFile(filename); err != nil {
