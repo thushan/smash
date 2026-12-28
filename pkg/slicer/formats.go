@@ -4,8 +4,6 @@ import (
 	"io"
 	"sync"
 	"unicode/utf8"
-
-	"golang.org/x/tools/godoc/util"
 )
 
 const MaxReadBytes = 1024
@@ -30,9 +28,23 @@ func slicingSupported(sr *io.SectionReader, size uint64) bool {
 	}
 	defer detectBufferPool.Put(buf)
 
-	if _, err := sr.Read(buf); err != nil && util.IsText(buf) {
+	// ReadAt leaves the reader positioned for hashing. Only inspect the
+	// bytes from this file, as the rest of the pooled buffer may be stale.
+	prefix := buf[:min(size, MaxReadBytes)]
+	n, err := sr.ReadAt(prefix, 0)
+	if err != nil || n != len(prefix) {
 		return false
-	} else {
-		return true
 	}
+	for len(prefix) > 0 {
+		r, width := utf8.DecodeRune(prefix)
+		if r == utf8.RuneError && width == 1 {
+			// The probe may end in the middle of a valid UTF-8 character.
+			return size <= MaxReadBytes || utf8.FullRune(prefix)
+		}
+		if r < ' ' && r != '\n' && r != '\r' && r != '\t' && r != '\f' {
+			return true
+		}
+		prefix = prefix[width:]
+	}
+	return false
 }

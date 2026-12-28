@@ -48,8 +48,8 @@ func (app *App) validateArgs() error {
 	if f.MaxThreads < 0 {
 		return errors.New("maxthreads cannot be below zero")
 	}
-	if f.MaxWorkers < 0 {
-		return errors.New("maxworkers cannot be below zero")
+	if f.MaxWorkers < 1 {
+		return errors.New("max-workers must be at least 1")
 	}
 	if f.SliceSize < 0 || f.SliceThreshold < 0 {
 		return errors.New("slice size and threshold must be non-negative")
@@ -70,16 +70,16 @@ func (app *App) validateArgs() error {
 		return errors.New("updateseconds cannot be less than 1")
 	}
 	if f.Slices < slicer.DefaultSlices {
-		return fmt.Errorf("defaultSlices cannot be less than %q", slicer.DefaultSlices)
+		return fmt.Errorf("slices cannot be less than %d", slicer.DefaultSlices)
 	}
 	if f.Slices > slicer.MaxSlices {
-		return fmt.Errorf("defaultSlices cannot be greater than %q", slicer.MaxSlices)
+		return fmt.Errorf("slices cannot be greater than %d", slicer.MaxSlices)
 	}
 	if f.SliceSize < slicer.DefaultSliceSize {
-		return fmt.Errorf("slicesize cannot be less than %q bytes ", slicer.DefaultSliceSize)
+		return fmt.Errorf("slice-size cannot be less than %d bytes", slicer.DefaultSliceSize)
 	}
 	if f.SliceThreshold < slicer.DefaultThreshold {
-		return fmt.Errorf("slicethreshold cannot be less than %q bytes ", slicer.DefaultThreshold)
+		return fmt.Errorf("slice-threshold cannot be less than %d bytes", slicer.DefaultThreshold)
 	}
 
 	return nil

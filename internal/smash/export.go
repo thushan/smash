@@ -2,7 +2,7 @@ package smash
 
 import (
 	"encoding/json"
-	"fmt"
+	"errors"
 	"os"
 	user2 "os/user"
 	"path/filepath"
@@ -74,17 +74,15 @@ func (app *App) Export(filePath string) (string, error) {
 
 	if filePath == "" {
 		if fs, err = os.CreateTemp(".", ReportOutputTemplate); err != nil {
-			return "", fmt.Errorf("failed to report output: %w", err)
+			return "", err
 		}
 	} else {
 		if fs, err = os.Create(filePath); err != nil {
-			return "", fmt.Errorf("failed to report output: %w", err)
+			return "", err
 		}
 	}
 
-	defer fs.Close()
-
-	return fs.Name(), app.ExportFile(fs)
+	return fs.Name(), errors.Join(app.ExportFile(fs), fs.Close())
 }
 
 func (app *App) ExportFile(f *os.File) error {
@@ -151,10 +149,10 @@ func summariseSmashFails(fails *xsync.Map[string, error]) []ReportFailSummary {
 	return summary
 }
 
-func transformDupes(duplicates *xsync.Map[string, *DuplicateFiles]) []ReportDuplicateSummary {
+func transformDupes(duplicates *xsync.Map[analysis.Item, *DuplicateFiles]) []ReportDuplicateSummary {
 	dupes := make([]ReportDuplicateSummary, duplicates.Size())
 	var index = 0
-	duplicates.Range(func(hash string, dupe *DuplicateFiles) bool {
+	duplicates.Range(func(_ analysis.Item, dupe *DuplicateFiles) bool {
 		root := dupe.Files[0]
 		rest := dupe.Files[1:]
 		dupes[index] = ReportDuplicateSummary{

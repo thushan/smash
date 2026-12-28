@@ -3,9 +3,9 @@ package slicer
 import (
 	"encoding/gob"
 	"errors"
+	"hash"
 	"io"
 	"io/fs"
-	"os"
 	"sync"
 
 	"github.com/thushan/smash/internal/algorithms"
@@ -108,11 +108,9 @@ func (slicer *Slicer) SliceFS(fileSystem fs.FS, name string, options *Options) (
 	size := uint64(fileSize)
 	isEmptyFile := size == 0
 
-	if !shouldAnalyseBasedOnSize(size, options.MinSize, options.MaxSize) ||
-		shouldIgnoreFileMode(fio) ||
-		isEmptyFile {
+	if !fio.Mode().IsRegular() || !shouldAnalyseBasedOnSize(size, options.MinSize, options.MaxSize) || isEmptyFile {
 		stats.IgnoredFile = true
-		stats.EmptyFile = isEmptyFile
+		stats.EmptyFile = fio.Mode().IsRegular() && isEmptyFile && options.MinSize == 0
 		stats.Hash = nil
 		return stats, nil
 	}
@@ -141,32 +139,6 @@ func (slicer *Slicer) SliceFS(fileSystem fs.FS, name string, options *Options) (
 }
 func (slicer *Slicer) Slice(sr *io.SectionReader, options *Options, stats *SlicerStats) error {
 
-	/*
-		Check the bytes are within the threshold for a full blob hash.
-			OR blob is determined to be text OR slicing is disabled
-				Hash the full blob
-		Split the blob into n slices for the bytes between the head & tail of the blob (n + 2 = totalSlices)
-			Read the head of the blob to n Bytes (slice1)
-				Read the X slice to n Bytes (sliceX)
-			Read the tail of the slice to n Bytes (slice3)
-
-		Example (offset on the right):
-			slices    := 4
-			slice_size:= 8196
-			file_size := 1024000
-			file_head := 0
-			slices[4]
-				slice[0] := 251,904
-				\_reader := 260,096
-				slice[1] := 503,808
-				\_reader := 512,000
-				slice[2] := 755,712
-				\_reader := 763,904
-				slice[3] := 1,007,616
-				\_reader := 1,015,808
-			file_tail :=  1,015,808
-	*/
-
 	srSize := sr.Size()
 	if srSize < 0 {
 		return errors.New("section reader size cannot be negative")
@@ -177,111 +149,43 @@ func (slicer *Slicer) Slice(sr *io.SectionReader, options *Options, stats *Slice
 	if !shouldAnalyseBasedOnSize(size, options.MinSize, options.MaxSize) ||
 		isEmptyFile {
 		stats.IgnoredFile = true
-		stats.EmptyFile = isEmptyFile
+		stats.EmptyFile = isEmptyFile && options.MinSize == 0
 		stats.Hash = nil
 		return nil
 	}
 
-	algo := slicer.algorithm.New()
-	algo.Reset()
-
-	stats.ReaderSize = sr.Size()
-
-	// checks
-	canSliceFile := !options.DisableAutoText && slicingSupported(sr, size)
+	stats.ReaderSize = srSize
 	slicesPlus2 := slicer.slices + 2
-	if slicesPlus2 < 0 {
+	if slicesPlus2 < 0 || slicer.slices > MaxSlices {
 		return errors.New("slices overflow")
 	}
-	greaterThanMinimumFileSize := uint64(slicesPlus2)*slicer.sliceSize > size
-	greaterThanMinimumThreshold := size < slicer.threshold
-	invalidNumberOfSlices := slicer.slices <= 0
-	// fullHash only those times we have to
+	// Only probe for text when this file would otherwise be sliced.
 	fullHash := options.DisableSlicing ||
-		greaterThanMinimumThreshold ||
-		greaterThanMinimumFileSize ||
-		invalidNumberOfSlices ||
-		!canSliceFile
+		size < slicer.threshold ||
+		slicer.slices <= 0 || slicer.sliceSize == 0 ||
+		slicer.sliceSize > size/uint64(slicesPlus2) ||
+		(!options.DisableAutoText && !slicingSupported(sr, size))
 
 	stats.HashedFullFile = fullHash
-
-	// Reset after text detection
-	_, _ = sr.Seek(0, io.SeekStart)
+	algo := slicer.algorithm.New()
 
 	if fullHash {
-		if _, err := io.Copy(algo, sr); err != nil {
-			return err
-		}
-	} else {
-		slice := getSliceBuffer(slicer.sliceSize)
-		if slice == nil {
-			return errors.New("slice size too large to allocate buffer")
-		}
-		defer putSliceBuffer(slice)
-
-		midSize := size - (slicer.sliceSize * 2)
-		if slicer.slices <= 0 {
-			return errors.New("invalid number of slices")
-		}
-		divResult := midSize / uint64(slicer.slices)
-		if divResult < slicer.sliceSize {
-			return errors.New("slice offset would be negative")
-		}
-		sliceOffsetCalc := divResult - slicer.sliceSize
-		const maxInt64 = 1<<63 - 1
-		if sliceOffsetCalc > maxInt64 {
-			return errors.New("slice offset overflow")
-		}
-		sliceOffset := int64(sliceOffsetCalc)
-
-		stats.SliceOffset = sliceOffset
-		stats.MidSize = midSize
-		stats.SliceOffsets = make(map[int]int64, slicer.slices+2)
-
-		// head
-		stats.SliceOffsets[0] = 0
 		if _, err := sr.Seek(0, io.SeekStart); err != nil {
 			return err
 		}
-		if _, err := sr.Read(slice); err != nil {
+		n, err := io.Copy(algo, sr)
+		if err != nil {
 			return err
 		}
-		algo.Write(slice)
-
-		// mid-slice crisis
-		for i := 0; i < slicer.slices; i++ {
-			if offset, err := sr.Seek(sliceOffset, io.SeekCurrent); err != nil {
-				return err
-			} else {
-				stats.SliceOffsets[i+1] = offset
-			}
-			if _, err := sr.Read(slice); err != nil {
-				return err
-			}
-
-			algo.Write(slice)
+		if n != srSize {
+			return io.ErrUnexpectedEOF
 		}
-
-		// tail
-		if slicer.sliceSize > maxInt64 {
-			return errors.New("slice size too large for tail offset")
-		}
-		tailOffset := -int64(slicer.sliceSize)
-		if offset, err := sr.Seek(tailOffset, io.SeekEnd); err != nil {
-			return err
-		} else {
-			stats.SliceOffsets[len(stats.SliceOffsets)] = offset
-		}
-		if _, err := sr.Read(slice); err != nil {
+	} else {
+		if err := slicer.hashSlices(sr, algo, stats); err != nil {
 			return err
 		}
-		algo.Write(slice)
-
-		// metadata
 		if !options.DisableMeta {
-			enc := gob.NewEncoder(algo)
-			meta := MetaSlice{Size: size}
-			if err := enc.Encode(meta); err != nil {
+			if err := gob.NewEncoder(algo).Encode(MetaSlice{Size: size}); err != nil {
 				return err
 			}
 		}
@@ -289,6 +193,43 @@ func (slicer *Slicer) Slice(sr *io.SectionReader, options *Options, stats *Slice
 	stats.Hash = algo.Sum(nil)
 	return nil
 }
+
+// hashSlices reads the head, N middle blocks and the tail. Slice has already
+// checked that all N+2 blocks fit, so the stride is at least one block.
+func (slicer *Slicer) hashSlices(sr *io.SectionReader, algo hash.Hash, stats *SlicerStats) error {
+	buf := getSliceBuffer(slicer.sliceSize)
+	if buf == nil {
+		return errors.New("slice size too large to allocate buffer")
+	}
+	defer putSliceBuffer(buf)
+
+	width := int64(len(buf))
+	middle := sr.Size() - 2*width
+	if middle < 0 {
+		return errors.New("file too small for head and tail")
+	}
+	stride := middle / int64(slicer.slices)
+	stats.MidSize = uint64(middle)
+	stats.SliceOffset = stride - width
+	stats.SliceOffsets = make(map[int]int64, slicer.slices+2)
+
+	for i := 0; i < slicer.slices+2; i++ {
+		offset := sr.Size() - width
+		if i <= slicer.slices {
+			offset = int64(i) * stride
+		}
+		stats.SliceOffsets[i] = offset
+		if _, err := sr.Seek(offset, io.SeekStart); err != nil {
+			return err
+		}
+		if _, err := io.ReadFull(sr, buf); err != nil {
+			return err
+		}
+		algo.Write(buf)
+	}
+	return nil
+}
+
 func shouldAnalyseBasedOnSize(fileSize, minSize, maxSize uint64) bool {
 	if minSize == DefaultMinSize && maxSize == DefaultMaxSize {
 		return true
@@ -300,10 +241,4 @@ func shouldAnalyseBasedOnSize(fileSize, minSize, maxSize uint64) bool {
 		return false
 	}
 	return true
-}
-func shouldIgnoreFileMode(fio os.FileInfo) bool {
-	return fio.Mode()&os.ModeNamedPipe != 0 ||
-		fio.Mode()&os.ModeSocket != 0 ||
-		fio.Mode()&os.ModeDevice != 0 ||
-		fio.Mode()&os.ModeSymlink != 0
 }

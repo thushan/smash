@@ -5,6 +5,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/thushan/smash/pkg/analysis"
 	"github.com/thushan/smash/pkg/nerdstats"
 	"github.com/thushan/smash/pkg/profiler"
 
@@ -29,7 +30,7 @@ type App struct {
 	Locations []indexer.LocationFS
 }
 type AppSession struct {
-	Dupes     *xsync.Map[string, *DuplicateFiles]
+	Dupes     *xsync.Map[analysis.Item, *DuplicateFiles]
 	Fails     *xsync.Map[string, error]
 	Empty     *EmptyFiles
 	StartTime int64
@@ -53,9 +54,11 @@ func (app *App) Run() error {
 
 	if !af.Silent {
 		PrintVersionInfo(af.ShowVersion)
-		if af.ShowVersion {
-			return nil
-		}
+	}
+	if af.ShowVersion {
+		return nil
+	}
+	if !af.Silent {
 		app.printConfiguration()
 	}
 
@@ -64,7 +67,7 @@ func (app *App) Run() error {
 	}
 
 	app.Session = &AppSession{
-		Dupes: xsync.NewMap[string, *DuplicateFiles](),
+		Dupes: xsync.NewMap[analysis.Item, *DuplicateFiles](),
 		Fails: xsync.NewMap[string, error](),
 		Empty: &EmptyFiles{
 			Files:   []File{},
@@ -83,6 +86,9 @@ func (app *App) Run() error {
 	}
 	sl := slicer.NewConfigured(algorithms.Algorithm(af.Algorithm), af.Slices, uint64(af.SliceSize), uint64(af.SliceThreshold))
 	wk := indexer.NewConfigured(af.ExcludeDir, af.ExcludeFile, af.IgnoreHidden, af.IgnoreSystem)
+	if err := wk.Validate(); err != nil {
+		return err
+	}
 	slo := slicer.Options{
 		DisableSlicing:  af.DisableSlicing,
 		DisableMeta:     af.DisableMeta,
@@ -127,9 +133,7 @@ func (app *App) Exec() error {
 	}
 
 	// Print results and statistics
-	app.printResultsAndStats(startStats)
-
-	return nil
+	return app.printResultsAndStats(startStats)
 }
 
 func (app *App) setupProgressDisplay() *pterm.MultiPrinter {
@@ -216,13 +220,8 @@ func (app *App) processFile(file *indexer.FileFS, sl *slicer.Slicer, slo *slicer
 		if isVerbose {
 			theme.WarnSkipWithContext(file.FullName, err)
 		}
-		_, _ = session.Fails.LoadOrStore(file.Path, err)
-	case stats.IgnoredFile:
-		// Check if it's an empty file that should be tracked
-		if stats.EmptyFile {
-			SummariseSmashedFile(stats, file, elapsedMs, session.Dupes, session.Empty)
-		}
-	default:
+		_, _ = session.Fails.LoadOrStore(file.FullName, err)
+	case !stats.IgnoredFile || (stats.EmptyFile && !app.Flags.IgnoreEmpty):
 		SummariseSmashedFile(stats, file, elapsedMs, session.Dupes, session.Empty)
 	}
 }
@@ -235,11 +234,13 @@ func (app *App) finalizeAnalysis(pap *pterm.MultiPrinter, totalFiles int64) {
 	psr.Success("Finding smash hits...Done!")
 }
 
-func (app *App) printResultsAndStats(startStats nerdstats.NerdStats) {
+func (app *App) printResultsAndStats(startStats nerdstats.NerdStats) error {
 	app.PrintRunAnalysis(app.Flags.IgnoreEmpty)
 
 	midStats := nerdstats.Snapshot()
-	app.ExportReport()
+	if err := app.ExportReport(); err != nil {
+		return err
+	}
 	exportStats := nerdstats.Snapshot()
 
 	if !app.Output.IsSilent() {
@@ -255,6 +256,7 @@ func (app *App) printResultsAndStats(startStats nerdstats.NerdStats) {
 		PrintNerdStats(exportStats, "> Post-Summary")
 		PrintNerdStats(endStats, "> Post-Report")
 	}
+	return nil
 }
 
 func (app *App) updateDupeCount(updateProgressTicker chan bool, pss SpinnerHandle, totalFiles *xsync.Counter) {
@@ -275,16 +277,15 @@ func (app *App) updateDupeCount(updateProgressTicker chan bool, pss SpinnerHandl
 
 }
 
-func (app *App) ExportReport() {
+func (app *App) ExportReport() error {
 	if !app.Output.ShouldGenerateReport() {
-		return
+		return nil
 	}
 
-	if filename, err := app.Export(app.Flags.OutputFile); err != nil {
-		if !app.Output.IsSilent() {
-			theme.Error.Println("Failed to export report because ", err)
-		}
-	} else {
-		app.Summary.ReportFilename = filename
+	filename, err := app.Export(app.Flags.OutputFile)
+	if err != nil {
+		return fmt.Errorf("export report: %w", err)
 	}
+	app.Summary.ReportFilename = filename
+	return nil
 }

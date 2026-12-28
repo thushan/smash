@@ -21,7 +21,9 @@ Built for speed and scale, `smash` is ideal for everything from low-bandwidth de
 * **Machine-friendly**: JSON output compatible with tools like [`jq`](https://github.com/jqlang/jq) — [examples](#examples), [demos](./docs/demos.md)
 * **Proven**: Used to dedupe multi-terabyte astrophysics, image, and video datasets
 
-`smash` does **not** delete duplicates. It generates detailed reports for you to safely review and act on.
+`smash` does **not** delete duplicates. It generates detailed reports for review.
+
+**Sampled matches are candidates.** Files can differ between slices. Use `--disable-slicing --algorithm=sha256` to hash entire files before acting on a match. [How slicing works](./docs/slicing.md)
 <p align="center">
  <img src="https://vhs.charm.sh/vhs-6UTX5Yc6CIQ6Y3lzulLKYF.gif" alt="Made with VHS"><br/>
     <sub>
@@ -93,7 +95,7 @@ docker run --rm -v "${PWD}:/data" -v "${PWD}/output:/output" ghcr.io/thushan/sma
   -r --silent -o /output/report.json /data
 
 # Use a specific version
-docker pull ghcr.io/thushan/smash:v1.0.0
+docker pull ghcr.io/thushan/smash:1.0.1
 ```
 
 **Important notes:**
@@ -170,11 +172,11 @@ smash -r --disable-slicing ~/documents
 # Generate report
 smash -r ~/data -o report.json
 
-# List all duplicates
-jq -r '.analysis.dupes[].files[].path' report.json
+# List all group members, including the first file
+jq -r '.analysis.dupes[] | (., .duplicates[]) | [.location, .path, .filename] | join("/")' report.json
 
-# Show space wasted
-jq '.analysis.summary.spaceWasted' report.json
+# Show estimated logical bytes in extra copies
+jq '.summary.duplicateFileSize' report.json
 ```
 
 See the [User Guide](./docs/user-guide.md) for detailed examples and advanced usage.

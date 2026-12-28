@@ -9,7 +9,7 @@ import (
 
 	"github.com/spaolacci/murmur3"
 
-	cxHash "github.com/cespare/xxhash"
+	cxHash "github.com/cespare/xxhash/v2"
 )
 
 type Algorithm int

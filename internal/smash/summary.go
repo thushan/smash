@@ -21,13 +21,14 @@ type RunSummary struct {
 	UniqueFiles        int64
 	EmptyFiles         int64
 	DuplicateFiles     int64
+	HasSampledMatches  bool
 }
 
 func PrintRunSummary(rs RunSummary, flags *Flags) {
 	theme.StyleHeading.Println("---| Analysis Summary")
 
 	theme.Println(writeCategory("Total Time:"), theme.ColourTime(calcTotalTime(rs.ElapsedTime)))
-	theme.Println(writeCategory("Total Analysed:"), theme.ColourNumber(rs.TotalFiles))
+	theme.Println(writeCategory("Files visited:"), theme.ColourNumber(rs.TotalFiles))
 	theme.Println(writeCategory("Total Unique:"), theme.ColourNumber(rs.UniqueFiles), "(excludes empty files)")
 	if rs.TotalFileErrors > 0 {
 		theme.Println(writeCategory("Total Skipped:"), theme.ColourError(rs.TotalFileErrors))
@@ -37,7 +38,7 @@ func PrintRunSummary(rs RunSummary, flags *Flags) {
 		theme.Println(writeCategory("Total Empty Files:"), theme.ColourNumber(rs.EmptyFiles))
 	}
 	if rs.DuplicateFileSize > 0 {
-		theme.Println(writeCategory("Space Reclaimable:"), theme.ColourFileSizeA(rs.DuplicateFileSizeF), "(approx)")
+		theme.Println(writeCategory("Duplicate bytes:"), theme.ColourFileSizeA(rs.DuplicateFileSizeF), "(logical estimate)")
 	}
 	if !flags.HideOutput && rs.ReportFilename != "" {
 		filename := filepath.Clean(rs.ReportFilename)
